@@ -162,6 +162,43 @@ def game_time(r):
     m = re.search(r"(\d+)", out) if "ime" in out else None
     return int(m.group(1)) if m else None  # None on 1.7.10/1.8 (no `time query`)
 
+import gzip
+
+
+def patch_spawn(level_dat, x=0, y=4, z=0):
+    """Pin the world spawn: old servers pick a random spawn, and only chunks near it stay loaded/ticking."""
+    data = gzip.decompress(open(level_dat, "rb").read())
+    for name, val in (("SpawnX", x), ("SpawnY", y), ("SpawnZ", z)):
+        key = b"\x03" + struct.pack(">H", len(name)) + name.encode()
+        i = data.index(key) + len(key)
+        data = data[:i] + struct.pack(">i", val) + data[i + 4:]
+    open(level_dat, "wb").write(gzip.compress(data))
+
+
+def bootstrap_spawn(srvdir, mc, rport):
+    """Generate the world once, stop, then pin the spawn at 0,4,0 in level.dat."""
+    logf = os.path.join(srvdir, "e2e-bootstrap.log")
+    proc = subprocess.Popen(server_command(srvdir, mc), cwd=srvdir, stdout=open(logf, "w"),
+                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    try:
+        t0 = time.time()
+        while not re.search(r"Done \([\d.,]+s\)!", open(logf, errors="replace").read()):
+            if proc.poll() is not None or time.time() - t0 > 600:
+                raise RuntimeError(f"server failed during bootstrap; see {logf}")
+            time.sleep(2)
+        time.sleep(1)
+        Rcon(rport, "e2e").cmd("stop")
+        try:
+            proc.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            proc.wait(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    patch_spawn(os.path.join(srvdir, "world", "level.dat"))
+
+
 
 def lcount(r, pos, mc, start=0):
     """Count items in a chest on pre-1.13 servers (no `data get`)."""
@@ -205,31 +242,47 @@ def find_loaded(r, y):
     if not first:
         raise RuntimeError("no loaded chunk found near the world origin")
     loaded = []
-    for gx in range(first[0] - 8, first[0] + 9):
-        for gz in range(first[1] - 8, first[1] + 9):
+    for gx in range(first[0] - 14, first[0] + 15):
+        for gz in range(first[1] - 14, first[1] + 15):
             if "outside" not in r.cmd(f"setblock {gx * 16 + 4} {y} {gz * 16 + 4} minecraft:air"):
                 loaded.append((gx, gz))
-    cx = sum(g[0] for g in loaded) / len(loaded)
-    cz = sum(g[1] for g in loaded) / len(loaded)
-    gx, gz = min(loaded, key=lambda g: (g[0] - cx) ** 2 + (g[1] - cz) ** 2)
-    return gx * 16 + 4, gz * 16 + 4
+    # the spawn area is a square around the world spawn; only its inner part stays loaded -> use the centre of the box
+    cx = (min(g[0] for g in loaded) + max(g[0] for g in loaded)) // 2
+    cz = (min(g[1] for g in loaded) + max(g[1] for g in loaded)) // 2
+    return cx * 16 + 4, cz * 16 + 4
 
 
 def legacy_measure(r, mc, base=4):
-    ox, oz = find_loaded(r, base)
+    ox, oz = 4, 4  # spawn is pinned at 0,4,0 (see bootstrap_spawn)
     P = lambda dx, y: f"{ox + dx} {y} {oz}"
     src, hop, dst, stop = P(0, base + 2), P(0, base + 1), P(0, base), P(1, base + 1)
-    sid = "id:1s" if vtuple(mc) <= (1, 7, 10) else 'id:"minecraft:stone"'
-    items = ",".join(f"{{Slot:{i}b,{sid},Count:64b,Damage:0s}}" for i in range(27))
     r.cmd(f"setblock {dst} minecraft:chest")
-    r.cmd(f"setblock {src} minecraft:chest 0 replace {{Items:[{items}]}}")
-    assert "Successfully" in r.cmd(f"testforblock {src} minecraft:chest -1 {{Items:[{items}]}}"), "source chest not filled"
+    if vtuple(mc) <= (1, 7, 10):  # no replaceitem on 1.7.10: place the chest with its NBT (short enough for RCON)
+        items = ",".join(f"{{Slot:{i}b,id:1s,Count:64b,Damage:0s}}" for i in range(27))
+        r.cmd(f"setblock {src} minecraft:chest 0 replace {{Items:[{items}]}}")
+        check = f"{{Items:[{items}]}}"
+    else:
+        r.cmd(f"setblock {src} minecraft:chest")
+        for i in range(27):
+            r.cmd(f"replaceitem block {src} slot.container.{i} minecraft:stone 64")
+        check = "{Items:[{Slot:26b}]}"
+    assert "Successfully" in r.cmd(f"testforblock {src} minecraft:chest -1 {check}"), "source chest not filled"
+    if vtuple(mc) > (1, 7, 10):
+        # 1.8-1.12: counting is cheap, so measure while the hopper runs. On 1.12.2 hoppers stop ticking a few hundred
+        # ticks after the server started, so keep the whole measurement short and right after startup.
+        r.cmd(f"setblock {hop} minecraft:hopper 0")
+        time.sleep(1)
+        a_items, t0, w0 = lcount(r, dst, mc), game_time(r), time.time()
+        time.sleep(7)
+        b_items, t1, w1 = lcount(r, dst, mc), game_time(r), time.time()
+        ticks = (t1 - t0) if t0 is not None and t1 is not None else int((w1 - w0) * 20)
+        return a_items, b_items, ticks
     r.cmd(f"setblock {stop} minecraft:redstone_block")           # keep the hopper powered (off) while we prepare
     r.cmd(f"setblock {hop} minecraft:hopper 0")
     time.sleep(1)
     r.cmd(f"setblock {stop} minecraft:air")                     # start, run a while ...
     time.sleep(2)
-    r.cmd(f"setblock {stop} minecraft:redstone_block")           # ... stop, read the baseline
+    r.cmd(f"setblock {stop} minecraft:redstone_block")           # ... stop, read the baseline (exact counting is slow on 1.7.10)
     a_items = lcount(r, dst, mc)
     r.cmd(f"setblock {stop} minecraft:air")
     t0, w0 = game_time(r), time.time()
@@ -256,6 +309,8 @@ def measure(srvdir, mc, with_mod, jar):
         f"online-mode=false\nserver-port={port}\nenable-rcon=true\nrcon.port={rport}\nrcon.password=e2e\n"
         "level-type=flat\nview-distance=3\nsimulation-distance=3\nspawn-protection=0\nmax-tick-time=-1\n"
         "sync-chunk-writes=false\n")
+    if vtuple(mc) < (1, 13):
+        bootstrap_spawn(srvdir, mc, rport)
     logf = os.path.join(srvdir, "e2e-%s.log" % ("mod" if with_mod else "control"))
     proc = subprocess.Popen(server_command(srvdir, mc), cwd=srvdir, stdout=open(logf, "w"),
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
