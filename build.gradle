@@ -196,6 +196,8 @@ tasks.named('processResources', ProcessResources).configure {
 // Example for how to get properties into the manifest for reading at runtime.
 tasks.named('jar', Jar).configure {
     manifest {
+        // Without reobfJar nothing adds this entry for us; Mixin needs it to find our config at runtime.
+        attributes("MixinConfigs": "${mod_id}.mixins.json")
         attributes(["Specification-Title"     : mod_id,
                     "Specification-Vendor"    : mod_authors,
                     "Specification-Version"   : "1", // We are version 1 of ourselves
