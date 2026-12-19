@@ -9,7 +9,8 @@ import org.spongepowered.asm.mixin.injection.ModifyConstant;
 public abstract class MixinHopperBlockEntity {
     @ModifyConstant(
             method = "tryMoveItems(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/entity/HopperBlockEntity;Ljava/util/function/BooleanSupplier;)Z",
-            constant = @Constant(intValue = 8)
+            constant = @Constant(intValue = 8),
+            remap = false
     )
     private static int onTryMoveItemsCooldown(int original) {
         return 1;
@@ -17,7 +18,8 @@ public abstract class MixinHopperBlockEntity {
 
     @ModifyConstant(
             method = "tryMoveInItem(Lnet/minecraft/world/Container;Lnet/minecraft/world/Container;Lnet/minecraft/world/item/ItemStack;ILnet/minecraft/core/Direction;)Lnet/minecraft/world/item/ItemStack;",
-            constant = @Constant(intValue = 8)
+            constant = @Constant(intValue = 8),
+            remap = false
     )
     private static int onTryMoveInItemCooldown(int original) {
         return 1;
