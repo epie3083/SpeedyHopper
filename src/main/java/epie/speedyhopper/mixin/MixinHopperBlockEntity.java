@@ -1,14 +1,14 @@
 package epie.speedyhopper.mixin;
 
-import net.minecraft.world.level.block.entity.HopperBlockEntity;
+import net.minecraft.tileentity.HopperTileEntity;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.Constant;
 import org.spongepowered.asm.mixin.injection.ModifyConstant;
 
-@Mixin(HopperBlockEntity.class)
+@Mixin(HopperTileEntity.class)
 public abstract class MixinHopperBlockEntity {
     @ModifyConstant(
-            method = "tryMoveItems(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/entity/HopperBlockEntity;Ljava/util/function/BooleanSupplier;)Z",
+            method = "tryMoveItems(Ljava/util/function/Supplier;)Z",
             constant = @Constant(intValue = 8)
     )
     private static int onTryMoveItemsCooldown(int original) {
@@ -16,7 +16,7 @@ public abstract class MixinHopperBlockEntity {
     }
 
     @ModifyConstant(
-            method = "tryMoveInItem(Lnet/minecraft/world/Container;Lnet/minecraft/world/Container;Lnet/minecraft/world/item/ItemStack;ILnet/minecraft/core/Direction;)Lnet/minecraft/world/item/ItemStack;",
+            method = "tryMoveInItem(Lnet/minecraft/inventory/IInventory;Lnet/minecraft/inventory/IInventory;Lnet/minecraft/item/ItemStack;ILnet/minecraft/util/Direction;)Lnet/minecraft/item/ItemStack;",
             constant = @Constant(intValue = 8)
     )
     private static int onTryMoveInItemCooldown(int original) {
