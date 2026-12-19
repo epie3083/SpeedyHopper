@@ -12,6 +12,8 @@ for br in branches:
     wt = os.path.join(work, "wt", br.replace("/", "_"))
     if not os.path.isdir(wt):
         subprocess.check_call(["git", "worktree", "add", "-q", "--detach", wt, br], cwd=REPO)
+    else:  # reuse the worktree but make sure it is at the branch tip
+        subprocess.check_call(["git", "checkout", "-q", "--detach", br], cwd=wt)
     rc = subprocess.call([sys.executable, "-I", os.path.join(HERE, "e2e.py"), "--project", wt,
                           "--cache", os.path.join(work, "servers")])
     results[br] = "PASS" if rc == 0 else "FAIL"
