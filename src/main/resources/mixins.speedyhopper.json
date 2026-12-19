@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "epie.speedyhopper.mixins",
+  "refmap": "mixins.speedyhopper.refmap.json",
+  "compatibilityLevel": "JAVA_8",
+  "mixins": [
+    "MixinTileEntityHopper"
+  ],
+  "server": [],
+  "client": []
+}
