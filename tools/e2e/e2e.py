@@ -177,7 +177,15 @@ def measure(srvdir, mc, with_mod, jar):
         rate = (b_items - a_items) / (b_tick - a_tick)
         log(f"{'MOD    ' if with_mod else 'CONTROL'}: {b_items - a_items} items / {b_tick - a_tick} ticks = {rate:.4f} items/tick")
         r.cmd("stop")
-        proc.wait(timeout=120)
+        try:
+            proc.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            log("server did not stop in time after RCON stop; terminating (measurement already taken)")
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
     finally:
         if proc.poll() is None:
             proc.kill()
