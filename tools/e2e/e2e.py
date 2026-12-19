@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""End-to-end test for SpeedyHopper.
+
+For one checked-out project directory (any mc/* branch) this script:
+  1. builds the production (reobfuscated) mod jar with Gradle,
+  2. installs a real Forge dedicated server of the matching version (cached),
+  3. runs the server WITHOUT the mod (control) and WITH the mod,
+  4. in each run builds  chest -> hopper -> chest  via RCON and measures how
+     many items the hopper moves per game tick,
+  5. asserts the modded hopper is ~8x faster than the vanilla control and that
+     no Mixin errors were logged.
+
+Only the Python standard library is used.
+"""
+import argparse, glob, json, os, random, re, shutil, socket, struct, subprocess, sys, time, urllib.request
+
+HOME = os.path.expanduser("~")
+JDK21 = f"{HOME}/Library/Java/JavaVirtualMachines/temurin-21.0.11/Contents/Home"
+JDK25 = "/Library/Java/JavaVirtualMachines/temurin-25.jdk/Contents/Home"
+
+
+def find_jdk17():
+    c = glob.glob(f"{HOME}/.gradle/jdks/eclipse_adoptium-17-aarch64-os_x*/**/Contents/Home", recursive=True)
+    c += glob.glob("/Library/Java/JavaVirtualMachines/*17*/Contents/Home")
+    return c[0] if c else None
+
+
+def props(project):
+    d = {}
+    for line in open(os.path.join(project, "gradle.properties")):
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            d[k.strip()] = v.strip()
+    return d
+
+
+def vtuple(v):
+    return tuple(int(x) for x in v.split("."))
+
+
+def find_jdk8():
+    c = glob.glob(f"{HOME}/.gradle/jdks/temurin-8*/*/Contents/Home")
+    return c[0] if c else None
+
+
+def runtime_jdk(mc):
+    t = vtuple(mc)
+    if t <= (1, 16, 5):
+        return find_jdk8()
+    if t[0] >= 26:
+        return JDK25
+    if t >= (1, 20, 5):
+        return JDK21
+    return find_jdk17()
+
+
+def build_jdk(mc):
+    # JVM that runs Gradle itself (not the game): 1.12.2 / 1.7.10 templates use Gradle 9 + plugins needing Java 25
+    return JDK25 if vtuple(mc)[0] >= 26 or vtuple(mc) <= (1, 12, 2) else JDK21
+
+
+def extra_mods(mc):
+    """Mixin loader mods that old Forge versions need next to this mod (taken from the Gradle cache)."""
+    if vtuple(mc) <= (1, 12, 2):
+        c = sorted(glob.glob(f"{HOME}/.gradle/caches/**/mixinbooter-*.jar", recursive=True))
+        c = [j for j in c if not j.endswith(("-sources.jar", "-dev.jar"))]
+        if not c:
+            raise RuntimeError("MixinBooter jar not found in the Gradle cache; run a build first")
+        return [c[-1]]
+    return []
+
+
+def log(msg):
+    print(f"[e2e] {msg}", flush=True)
+
+
+def run(cmd, **kw):
+    log("$ " + " ".join(cmd))
+    return subprocess.run(cmd, check=True, **kw)
+
+
+def build_jar(project, mc):
+    env = dict(os.environ, JAVA_HOME=build_jdk(mc))
+    run(["sh", "gradlew", "build", "--console=plain", "-q"], cwd=project, env=env)
+    libs = os.path.join(project, "build", "libs")
+    jars = sorted(glob.glob(os.path.join(libs, "*.jar")))
+    log("built jars: " + ", ".join(os.path.basename(j) for j in jars))
+    # Production jar: reobf'd main jar on FG6, '-srg' classified jar on FG7.
+    srg = [j for j in jars if j.endswith("-srg.jar")]
+    plain = [j for j in jars if not any(s in os.path.basename(j) for s in ("-sources", "-slim", "-srg", "-dev"))]
+    return (srg or plain)[0]
+
+
+def install_server(mc, fv, srvdir):
+    marker = os.path.join(srvdir, ".installed")
+    if os.path.exists(marker):
+        return
+    os.makedirs(srvdir, exist_ok=True)
+    ver = f"{mc}-{fv}"
+    url = f"https://maven.minecraftforge.net/net/minecraftforge/forge/{ver}/forge-{ver}-installer.jar"
+    inst = os.path.join(srvdir, "installer.jar")
+    log(f"downloading {url}")
+    req = urllib.request.Request(url, headers={"User-Agent": "curl/8.7.1"})
+    with urllib.request.urlopen(req) as resp, open(inst, "wb") as out:
+        shutil.copyfileobj(resp, out)
+    run([os.path.join(runtime_jdk(mc), "bin", "java"), "-jar", "installer.jar", "--installServer"], cwd=srvdir)
+    open(marker, "w").write(ver)
+
+
+def server_command(srvdir, mc):
+    java = os.path.join(runtime_jdk(mc), "bin", "java")
+    args = glob.glob(os.path.join(srvdir, "libraries", "net", "minecraftforge", "forge", "*", "unix_args.txt"))
+    if args:
+        return [java, "-Xmx2G", f"@{os.path.join(srvdir, 'user_jvm_args.txt')}", f"@{args[0]}", "nogui"]
+    jars = [j for j in glob.glob(os.path.join(srvdir, "forge-*.jar")) if "installer" not in j]
+    if jars:  # Forge 1.16.5 and older: plain executable jar
+        return [java, "-Xmx2G", "-jar", jars[0], "nogui"]
+    raise RuntimeError("unsupported Forge server layout")
+
+
+class Rcon:
+    def __init__(self, port, pw):
+        self.s = socket.create_connection(("127.0.0.1", port), timeout=15)
+        self.n = 0
+        self._send(3, pw)
+
+    def _send(self, typ, body):
+        self.n += 1
+        data = struct.pack("<ii", self.n, typ) + body.encode() + b"\0\0"
+        self.s.sendall(struct.pack("<i", len(data)) + data)
+        ln = struct.unpack("<i", self._rd(4))[0]
+        pkt = self._rd(ln)
+        return pkt[8:-2].decode(errors="replace")
+
+    def _rd(self, n):
+        b = b""
+        while len(b) < n:
+            c = self.s.recv(n - len(b))
+            if not c:
+                raise EOFError
+            b += c
+        return b
+
+    def cmd(self, c):
+        return self._send(2, c)
+
+
+def count_items(r, pos):
+    out = r.cmd(f"data get block {pos} Items")
+    return sum(int(m) for m in re.findall(r"[Cc]ount: (\d+)", out))
+
+
+def game_time(r):
+    return int(re.search(r"(\d+)", r.cmd("time query gametime")).group(1))
+
+
+def lcount(r, pos):
+    """Count items in a chest on pre-1.13 servers (no `data get`): scan slots with testforblock."""
+    total = 0
+    for slot in range(27):
+        if "Successfully" not in r.cmd(f"testforblock {pos} minecraft:chest -1 {{Items:[{{Slot:{slot}b}}]}}"):
+            break
+        for c in range(64, 0, -1):
+            if "Successfully" in r.cmd(f"testforblock {pos} minecraft:chest -1 {{Items:[{{Slot:{slot}b,Count:{c}b}}]}}"):
+                total += c
+                break
+    return total
+
+
+def find_loaded(r, y):
+    """Spawn is random on old servers: find a loaded chunk column (probe on a grid) and return a base x,z inside one chunk."""
+    for _ in range(30):
+        for ring in range(0, 22):
+            for gx in range(-ring, ring + 1):
+                for gz in range(-ring, ring + 1):
+                    if max(abs(gx), abs(gz)) != ring:
+                        continue
+                    x, z = gx * 16 + 4, gz * 16 + 4
+                    if "outside" not in r.cmd(f"setblock {x} {y} {z} minecraft:air"):
+                        return x, z
+        time.sleep(1)
+    raise RuntimeError("no loaded chunk found near the world origin")
+
+
+def legacy_measure(r, base=4):
+    ox, oz = find_loaded(r, base)
+    P = lambda dx, y: f"{ox + dx} {y} {oz}"
+    src, hop, dst, stop = P(0, base + 2), P(0, base + 1), P(0, base), P(1, base + 1)
+    r.cmd(f"setblock {src} minecraft:chest")
+    r.cmd(f"setblock {dst} minecraft:chest")
+    for i in range(27):
+        r.cmd(f"replaceitem block {src} slot.container.{i} minecraft:stone 64")
+    assert "Successfully" in r.cmd(f"testforblock {src} minecraft:chest -1 {{Items:[{{Slot:26b}}]}}"), "source chest not filled"
+    r.cmd(f"setblock {stop} minecraft:redstone_block")           # keep the hopper powered (off) while we prepare
+    r.cmd(f"setblock {hop} minecraft:hopper 0")
+    time.sleep(1)
+    r.cmd(f"setblock {stop} minecraft:air")                     # start: run for a while ...
+    time.sleep(2)
+    r.cmd(f"setblock {stop} minecraft:redstone_block")           # ... stop, read the baseline
+    a_items = lcount(r, dst)
+    r.cmd(f"setblock {stop} minecraft:air")
+    t0 = game_time(r)
+    time.sleep(20)
+    r.cmd(f"setblock {stop} minecraft:redstone_block")
+    t1 = game_time(r)
+    b_items = lcount(r, dst)
+    return a_items, b_items, t1 - t0
+
+
+def measure(srvdir, mc, with_mod, jar):
+    mods = os.path.join(srvdir, "mods")
+    shutil.rmtree(mods, ignore_errors=True)
+    os.makedirs(mods)
+    if with_mod:
+        shutil.copy(jar, mods)
+        for j in extra_mods(mc):
+            shutil.copy(j, mods)
+    shutil.rmtree(os.path.join(srvdir, "world"), ignore_errors=True)
+    port, rport = random.randint(30000, 40000), random.randint(40001, 50000)
+    open(os.path.join(srvdir, "eula.txt"), "w").write("eula=true\n")
+    open(os.path.join(srvdir, "server.properties"), "w").write(
+        f"online-mode=false\nserver-port={port}\nenable-rcon=true\nrcon.port={rport}\nrcon.password=e2e\n"
+        "level-type=flat\nview-distance=3\nsimulation-distance=3\nspawn-protection=0\nmax-tick-time=-1\n"
+        "sync-chunk-writes=false\n")
+    logf = os.path.join(srvdir, "e2e-%s.log" % ("mod" if with_mod else "control"))
+    proc = subprocess.Popen(server_command(srvdir, mc), cwd=srvdir, stdout=open(logf, "w"),
+                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    try:
+        t0 = time.time()
+        while True:
+            if proc.poll() is not None:
+                raise RuntimeError(f"server exited early; see {logf}")
+            if time.time() - t0 > 600:
+                raise RuntimeError(f"server start timeout; see {logf}")
+            if re.search(r"Done \([\d.,]+s\)!", open(logf, errors="replace").read()):
+                break
+            time.sleep(2)
+        time.sleep(1)
+        r = Rcon(rport, "e2e")
+        r.cmd("forceload add 0 0")
+        time.sleep(1)
+        if vtuple(mc) < (1, 13):
+            a_items, b_items, ticks = legacy_measure(r)
+            rate = (b_items - a_items) / ticks
+            b_tick, a_tick = ticks, 0
+        else:
+            base = -60 if vtuple(mc) >= (1, 18) else 4  # first air layer above the flat world surface
+            src, hop, dst = f"0 {base + 2} 0", f"0 {base + 1} 0", f"0 {base} 0"
+            r.cmd(f"setblock {src} minecraft:chest")
+            r.cmd(f"setblock {dst} minecraft:chest")
+            for i in range(27):
+                if vtuple(mc) >= (1, 17):
+                    r.cmd(f"item replace block {src} container.{i} with minecraft:stone 64")
+                else:
+                    r.cmd(f"replaceitem block {src} container.{i} minecraft:stone 64")
+            assert count_items(r, src) == 27 * 64, "source chest was not filled"
+            r.cmd(f"setblock {hop} minecraft:hopper[facing=down]")
+            time.sleep(2)
+            a_items, a_tick = count_items(r, dst), game_time(r)
+            time.sleep(10)
+            b_items, b_tick = count_items(r, dst), game_time(r)
+            rate = (b_items - a_items) / (b_tick - a_tick)
+        log(f"{'MOD    ' if with_mod else 'CONTROL'}: {b_items - a_items} items / {b_tick - a_tick} ticks = {rate:.4f} items/tick")
+        r.cmd("stop")
+        try:
+            proc.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            log("server did not stop in time after RCON stop; terminating (measurement already taken)")
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    text = open(logf, errors="replace").read()
+    return rate, text
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--project", default=".")
+    ap.add_argument("--cache", required=True, help="directory for installed servers / run data")
+    ap.add_argument("--min-ratio", type=float, default=6.5)
+    a = ap.parse_args()
+    project = os.path.abspath(a.project)
+    p = props(project)
+    mc, fv = p["minecraft_version"], p["forge_version"]
+    log(f"== Minecraft {mc} / Forge {fv} ==")
+    jar = build_jar(project, mc)
+    srvdir = os.path.join(os.path.abspath(a.cache), f"{mc}-{fv}")
+    install_server(mc, fv, srvdir)
+    base, _ = measure(srvdir, mc, False, jar)
+    fast, text = measure(srvdir, mc, True, jar)
+    errs = re.findall(r"(?i)(mixin apply failed|InvalidInjectionException|MixinApplyError|Critical injection failure|Mixin transformation of .* failed)", text)
+    ratio = fast / base
+    log(f"ratio mod/control = {ratio:.2f}")
+    ok = True
+    if not 0.09 <= base <= 0.14:
+        log(f"FAIL: control rate {base:.4f} is not ~1 item / 8 ticks"); ok = False
+    if ratio < a.min_ratio:
+        log(f"FAIL: ratio {ratio:.2f} < {a.min_ratio}"); ok = False
+    if errs:
+        log(f"FAIL: mixin errors in log: {errs[:3]}"); ok = False
+    log(("PASS" if ok else "FAIL") + f": {mc}")
+    json.dump({"mc": mc, "forge": fv, "control": base, "mod": fast, "ratio": ratio, "pass": ok},
+              open(os.path.join(srvdir, "result.json"), "w"))
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()
