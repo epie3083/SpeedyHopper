@@ -62,6 +62,11 @@ def build_jdk(mc):
 
 def extra_mods(mc):
     """Mixin loader mods that old Forge versions need next to this mod (taken from the Gradle cache)."""
+    env = os.environ.get("E2E_EXTRA_MODS")
+    if env:  # explicit list of loader mods (os.pathsep separated), e.g. UniMixins for 1.7.10
+        return [p for p in env.split(os.pathsep) if p]
+    if vtuple(mc) <= (1, 7, 10):
+        raise RuntimeError("set E2E_EXTRA_MODS to the UniMixins runtime jar for 1.7.10")
     if vtuple(mc) <= (1, 12, 2):
         c = sorted(glob.glob(f"{HOME}/.gradle/caches/**/mixinbooter-*.jar", recursive=True))
         c = [j for j in c if not j.endswith(("-sources.jar", "-dev.jar"))]
@@ -97,7 +102,7 @@ def install_server(mc, fv, srvdir):
     if os.path.exists(marker):
         return
     os.makedirs(srvdir, exist_ok=True)
-    ver = f"{mc}-{fv}"
+    ver = f"{mc}-{fv}" + (f"-{mc}" if mc in ("1.7.10", "1.8", "1.8.9", "1.9.4", "1.10.2", "1.11", "1.11.2") and vtuple(mc) <= (1, 7, 10) else "")
     url = f"https://maven.minecraftforge.net/net/minecraftforge/forge/{ver}/forge-{ver}-installer.jar"
     inst = os.path.join(srvdir, "installer.jar")
     log(f"downloading {url}")
@@ -114,6 +119,7 @@ def server_command(srvdir, mc):
     if args:
         return [java, "-Xmx2G", f"@{os.path.join(srvdir, 'user_jvm_args.txt')}", f"@{args[0]}", "nogui"]
     jars = [j for j in glob.glob(os.path.join(srvdir, "forge-*.jar")) if "installer" not in j]
+    jars.sort(key=lambda j: "universal" not in j)
     if jars:  # Forge 1.16.5 and older: plain executable jar
         return [java, "-Xmx2G", "-jar", jars[0], "nogui"]
     raise RuntimeError("unsupported Forge server layout")
@@ -152,11 +158,23 @@ def count_items(r, pos):
 
 
 def game_time(r):
-    return int(re.search(r"(\d+)", r.cmd("time query gametime")).group(1))
+    out = r.cmd("time query gametime")
+    m = re.search(r"(\d+)", out) if "ime" in out else None
+    return int(m.group(1)) if m else None  # None on 1.7.10/1.8 (no `time query`)
 
 
-def lcount(r, pos):
-    """Count items in a chest on pre-1.13 servers (no `data get`): scan slots with testforblock."""
+def lcount(r, pos, mc, start=0):
+    """Count items in a chest on pre-1.13 servers (no `data get`)."""
+    if vtuple(mc) <= (1, 7, 10):
+        # 1.7.10 testforblock only matches lists exactly: items fill slots from 0, so the count determines the whole NBT.
+        sid = "id:1s"
+        for n in range(start, 27 * 64 + 1):
+            lst = [f"{{Slot:{i}b,{sid},Count:64b,Damage:0s}}" for i in range(n // 64)]
+            if n % 64:
+                lst.append(f"{{Slot:{n // 64}b,{sid},Count:{n % 64}b,Damage:0s}}")
+            if "Successfully" in r.cmd(f"testforblock {pos} chest -1 {{Items:[{','.join(lst)}]}}"):
+                return n
+        raise RuntimeError("could not determine chest item count")
     total = 0
     for slot in range(27):
         if "Successfully" not in r.cmd(f"testforblock {pos} minecraft:chest -1 {{Items:[{{Slot:{slot}b}}]}}"):
@@ -169,43 +187,58 @@ def lcount(r, pos):
 
 
 def find_loaded(r, y):
-    """Spawn is random on old servers: find a loaded chunk column (probe on a grid) and return a base x,z inside one chunk."""
+    """Spawn is random on old servers: find a loaded chunk, then move to the middle of the loaded cluster
+    (chunks at the edge of the spawn area do not tick)."""
+    first = None
     for _ in range(30):
         for ring in range(0, 22):
             for gx in range(-ring, ring + 1):
                 for gz in range(-ring, ring + 1):
-                    if max(abs(gx), abs(gz)) != ring:
-                        continue
-                    x, z = gx * 16 + 4, gz * 16 + 4
-                    if "outside" not in r.cmd(f"setblock {x} {y} {z} minecraft:air"):
-                        return x, z
+                    if first is None and max(abs(gx), abs(gz)) == ring:
+                        if "outside" not in r.cmd(f"setblock {gx * 16 + 4} {y} {gz * 16 + 4} minecraft:air"):
+                            first = (gx, gz)
+            if first:
+                break
+        if first:
+            break
         time.sleep(1)
-    raise RuntimeError("no loaded chunk found near the world origin")
+    if not first:
+        raise RuntimeError("no loaded chunk found near the world origin")
+    loaded = []
+    for gx in range(first[0] - 8, first[0] + 9):
+        for gz in range(first[1] - 8, first[1] + 9):
+            if "outside" not in r.cmd(f"setblock {gx * 16 + 4} {y} {gz * 16 + 4} minecraft:air"):
+                loaded.append((gx, gz))
+    cx = sum(g[0] for g in loaded) / len(loaded)
+    cz = sum(g[1] for g in loaded) / len(loaded)
+    gx, gz = min(loaded, key=lambda g: (g[0] - cx) ** 2 + (g[1] - cz) ** 2)
+    return gx * 16 + 4, gz * 16 + 4
 
 
-def legacy_measure(r, base=4):
+def legacy_measure(r, mc, base=4):
     ox, oz = find_loaded(r, base)
     P = lambda dx, y: f"{ox + dx} {y} {oz}"
     src, hop, dst, stop = P(0, base + 2), P(0, base + 1), P(0, base), P(1, base + 1)
-    r.cmd(f"setblock {src} minecraft:chest")
+    sid = "id:1s" if vtuple(mc) <= (1, 7, 10) else 'id:"minecraft:stone"'
+    items = ",".join(f"{{Slot:{i}b,{sid},Count:64b,Damage:0s}}" for i in range(27))
     r.cmd(f"setblock {dst} minecraft:chest")
-    for i in range(27):
-        r.cmd(f"replaceitem block {src} slot.container.{i} minecraft:stone 64")
-    assert "Successfully" in r.cmd(f"testforblock {src} minecraft:chest -1 {{Items:[{{Slot:26b}}]}}"), "source chest not filled"
+    r.cmd(f"setblock {src} minecraft:chest 0 replace {{Items:[{items}]}}")
+    assert "Successfully" in r.cmd(f"testforblock {src} minecraft:chest -1 {{Items:[{items}]}}"), "source chest not filled"
     r.cmd(f"setblock {stop} minecraft:redstone_block")           # keep the hopper powered (off) while we prepare
     r.cmd(f"setblock {hop} minecraft:hopper 0")
     time.sleep(1)
-    r.cmd(f"setblock {stop} minecraft:air")                     # start: run for a while ...
+    r.cmd(f"setblock {stop} minecraft:air")                     # start, run a while ...
     time.sleep(2)
     r.cmd(f"setblock {stop} minecraft:redstone_block")           # ... stop, read the baseline
-    a_items = lcount(r, dst)
+    a_items = lcount(r, dst, mc)
     r.cmd(f"setblock {stop} minecraft:air")
-    t0 = game_time(r)
+    t0, w0 = game_time(r), time.time()
     time.sleep(20)
     r.cmd(f"setblock {stop} minecraft:redstone_block")
-    t1 = game_time(r)
-    b_items = lcount(r, dst)
-    return a_items, b_items, t1 - t0
+    t1, w1 = game_time(r), time.time()
+    b_items = lcount(r, dst, mc, a_items)
+    ticks = (t1 - t0) if t0 is not None and t1 is not None else int((w1 - w0) * 20)
+    return a_items, b_items, ticks
 
 
 def measure(srvdir, mc, with_mod, jar):
@@ -240,8 +273,8 @@ def measure(srvdir, mc, with_mod, jar):
         r = Rcon(rport, "e2e")
         r.cmd("forceload add 0 0")
         time.sleep(1)
-        if vtuple(mc) < (1, 13):
-            a_items, b_items, ticks = legacy_measure(r)
+        if vtuple(mc) < (1, 13):  # legacy command set
+            a_items, b_items, ticks = legacy_measure(r, mc)
             rate = (b_items - a_items) / ticks
             b_tick, a_tick = ticks, 0
         else:
