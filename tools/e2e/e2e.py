@@ -102,7 +102,11 @@ def install_server(mc, fv, srvdir):
     if os.path.exists(marker):
         return
     os.makedirs(srvdir, exist_ok=True)
-    ver = f"{mc}-{fv}" + (f"-{mc}" if mc in ("1.7.10", "1.8", "1.8.9", "1.9.4", "1.10.2", "1.11", "1.11.2") and vtuple(mc) <= (1, 7, 10) else "")
+    ver = f"{mc}-{fv}"
+    req = urllib.request.Request("https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml",
+                                 headers={"User-Agent": "curl/8.7.1"})
+    versions = re.findall(r"<version>([^<]+)</version>", urllib.request.urlopen(req).read().decode())
+    ver = next((v for v in versions if v == ver or v.startswith(ver + "-")), ver)  # e.g. 1.7.10-10.13.4.1614-1.7.10
     url = f"https://maven.minecraftforge.net/net/minecraftforge/forge/{ver}/forge-{ver}-installer.jar"
     inst = os.path.join(srvdir, "installer.jar")
     log(f"downloading {url}")
