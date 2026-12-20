@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "speedyhopper",
+  "version": "${version}",
+  "name": "SpeedyHopper",
+  "description": "Makes hoppers transfer items 8 times faster (server side).",
+  "authors": ["epie"],
+  "license": "MIT",
+  "environment": "*",
+  "mixins": ["speedyhopper.mixins.json"],
+  "depends": {
+    "fabricloader": "*",
+    "minecraft": "${mc_range}",
+    "java": ">=8"
+  }
+}
