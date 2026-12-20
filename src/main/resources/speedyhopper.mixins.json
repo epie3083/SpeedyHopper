@@ -2,12 +2,9 @@
   "required": true,
   "minVersion": "0.8",
   "package": "epie.speedyhopper.mixin",
-  "compatibilityLevel": "JAVA_17",
-  "refmap": "speedyhopper.refmap.json",
+  "compatibilityLevel": "JAVA_21",
   "mixins": [
     "MixinHopperBlockEntity"
-  ],
-  "client": [
   ],
   "injectors": {
     "defaultRequire": 1
