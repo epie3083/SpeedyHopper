@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Run e2e.py against every mc/* branch (each in its own git worktree)."""
+"""Run e2e.py against every forge/* branch (each in its own git worktree)."""
 import os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True, cwd=HERE).strip()
 work = os.path.abspath(sys.argv[1])          # scratch dir for worktrees + servers
 branches = sys.argv[2:] or subprocess.check_output(
-    ["git", "for-each-ref", "--format=%(refname:short)", "refs/heads/mc/"], text=True, cwd=REPO).split()
+    ["git", "for-each-ref", "--format=%(refname:short)", "refs/heads/forge/"], text=True, cwd=REPO).split()
 results = {}
 for br in branches:
     wt = os.path.join(work, "wt", br.replace("/", "_"))
