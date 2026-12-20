@@ -4,7 +4,7 @@ plugins {
 
 version = mod_version
 group = 'epie.speedyhopper'
-base { archivesName = mod_id }
+base { archivesName = "${mod_id}-fabric" }
 
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"

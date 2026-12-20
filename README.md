@@ -7,7 +7,9 @@
 
 ## バージョン番号
 
-`<MODのバージョン>+mc<対応するMinecraftの範囲>` の形式です(このブランチの成果物: `speedyhopper-1.1+mc1.17-1.21.11.jar`)。`+` より前がMOD自体のバージョン、後ろが対応するMinecraftで、範囲の中のハイフンは「〜」の意味です。
+`<MODのバージョン>+mc<対応するMinecraftの範囲>` の形式です(このブランチの成果物: `speedyhopper-fabric-1.1+mc1.17-1.21.11.jar`)。`+` より前がMOD自体のバージョン、後ろが対応するMinecraftで、範囲の中のハイフンは「〜」の意味です。
+成果物のファイル名は `speedyhopper-fabric-<バージョン>.jar` で、ファイル名にローダー(Forge / Fabric)が入ります。
+
 
 ## 実機テストの状況
 
@@ -22,7 +24,7 @@ Loom 1.20 が Gradle を動かすJavaに **25以上** を要求します。ゲ�
 
 ```bash
 export JAVA_HOME=/path/to/jdk-25
-./gradlew build      # 成果物: build/libs/speedyhopper-1.1+mc1.17-1.21.11.jar
+./gradlew build      # 成果物: build/libs/speedyhopper-fabric-1.1+mc1.17-1.21.11.jar
 ```
 
 ## 実機テスト
