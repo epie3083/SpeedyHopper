@@ -26,6 +26,10 @@ Minecraftのバージョンごとに作り分けず、**同じjarで動く範囲
 
 この2バージョンのForgeサーバーは、新しいJava 8 / 11(8u492, 11.0.33で確認)では `NoSuchMethodError: sun.security.util.ManifestEntryVerifier.<init>(Manifest)` で起動できません。古めのJava 8(Temurin 8u302で確認)なら起動し、MODは約8倍で動作します。
 
+## バージョン番号
+
+`<MODのバージョン>+mc<対応するMinecraftの範囲>` の形式です(例: `1.1+mc1.17.1-1.20.4`)。`+` より前がMOD自体のバージョン、後ろが対応するMinecraftで、範囲の中のハイフンは「〜」の意味です。
+
 ## ビルド
 
 Gradleを動かすJavaと、ゲーム側のJava(ツールチェーン)は別です。ツールチェーンはGradleが自動で用意します。
