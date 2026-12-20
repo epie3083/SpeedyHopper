@@ -46,6 +46,9 @@ def find_jdk8():
 
 def runtime_jdk(mc):
     t = vtuple(mc)
+    override = os.environ.get("E2E_JDK_" + mc.replace(".", "_"))  # e.g. E2E_JDK_1_16_3=/path/to/jdk-11
+    if override:
+        return override
     if t <= (1, 16, 5):
         return find_jdk8()
     if t[0] >= 26:
@@ -313,7 +316,7 @@ def measure(srvdir, mc, with_mod, jar):
         f"online-mode=false\nserver-port={port}\nenable-rcon=true\nrcon.port={rport}\nrcon.password=e2e\n"
         "level-type=flat\nview-distance=3\nsimulation-distance=3\nspawn-protection=0\nmax-tick-time=-1\n"
         "sync-chunk-writes=false\n")
-    if vtuple(mc) < (1, 13):
+    if vtuple(mc) < (1, 14):  # random spawn + no `forceload` before 1.14
         bootstrap_spawn(srvdir, mc, rport)
     logf = os.path.join(srvdir, "e2e-%s.log" % ("mod" if with_mod else "control"))
     proc = subprocess.Popen(server_command(srvdir, mc), cwd=srvdir, stdout=open(logf, "w"),
