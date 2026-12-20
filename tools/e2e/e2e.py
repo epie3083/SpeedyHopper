@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end test for SpeedyHopper.
 
-For one checked-out project directory (any mc/* branch) this script:
+For one checked-out project directory (any forge/* branch) this script:
   1. builds the production (reobfuscated) mod jar with Gradle,
   2. installs a real Forge dedicated server of the matching version (cached),
   3. runs the server WITHOUT the mod (control) and WITH the mod,
