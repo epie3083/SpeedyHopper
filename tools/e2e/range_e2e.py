@@ -16,15 +16,20 @@ a = ap.parse_args()
 bad = 0
 for mc in a.versions:
     srv = os.path.join(os.path.abspath(a.cache), f"{mc}-fabric")
-    try:
-        e2e.install_server(mc, "fabric", srv)
-        base, _ = e2e.measure(srv, mc, False, os.path.abspath(a.jar))
-        rate, text = e2e.measure(srv, mc, True, os.path.abspath(a.jar))
-        errs = re.findall(r"(?i)(mixin apply failed|InvalidInjectionException|Critical injection failure|could not be read|is not available)", text)
-        ok = rate / base >= 6.5 and not errs
-        print(f"{'PASS' if ok else 'FAIL'} {mc}: ratio={rate / base:.2f} errs={errs[:2]}", flush=True)
-        bad += not ok
-    except Exception as e:
-        print(f"FAIL {mc}: {str(e)[:160]}", flush=True)
-        bad += 1
+    for attempt in (1, 2):  # one retry: server start-up / network hiccups are not a verdict on the mod
+        try:
+            e2e.install_server(mc, "fabric", srv)
+            base, _ = e2e.measure(srv, mc, False, os.path.abspath(a.jar))
+            rate, text = e2e.measure(srv, mc, True, os.path.abspath(a.jar))
+            errs = re.findall(r"(?i)(mixin apply failed|InvalidInjectionException|Critical injection failure|could not be read|is not available)", text)
+            ok = rate / base >= 6.5 and not errs
+            print(f"{'PASS' if ok else 'FAIL'} {mc}: ratio={rate / base:.2f} errs={errs[:2]}" + (" (retry)" if attempt == 2 else ""), flush=True)
+            bad += not ok
+            break
+        except Exception as e:
+            if attempt == 2:
+                print(f"FAIL {mc}: {type(e).__name__}: {str(e)[:160]}", flush=True)
+                bad += 1
+            else:
+                print(f"retry {mc}: {type(e).__name__}: {str(e)[:120]}", flush=True)
 sys.exit(1 if bad else 0)
