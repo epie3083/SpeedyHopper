@@ -2,6 +2,8 @@
   "pack": {
     "description": "speedyhopper resources",
     "pack_format": 18,
-    "supported_formats": [18, 1000]
+    "supported_formats": [18, 1000],
+    "min_format": 18,
+    "max_format": 1000
   }
 }
